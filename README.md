@@ -1,31 +1,67 @@
+<div align="center">
+
 # TrialMatch
 
-Criterion-level clinical trial eligibility screening. Input: a patient note and one trial criterion. Output: a label from the dataset's own categories (`included`, `not included`, `excluded`, `not excluded`, `not enough information`, `not applicable`) and the IDs of the note sentences that support it.
+**Clinical-trial eligibility screening with a LoRA-tuned 1.5B LLM, plus the inference engine (KV cache, tiled attention, speculative decoding) written from scratch to serve it.**
 
-Model: Qwen2.5-1.5B-Instruct with a LoRA adapter, trained on the TrialGPT Criterion Annotations. The repository also holds hand-written decoders built on the model's forward pass: a KV-cached greedy decoder, a tiled online-softmax attention backend, and a speculative decoder (0.5B draft model or prompt lookup), plus a Gradio application that compares them live.
+[![Python](https://img.shields.io/badge/python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)](#setup)
+[![PyTorch](https://img.shields.io/badge/PyTorch-LoRA%20%2F%20PEFT-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)](#reproducing-the-results)
+[![Tests](https://img.shields.io/badge/tests-487%20passed-2ea44f?style=flat-square)](#setup)
+[![Adapters](https://img.shields.io/badge/%F0%9F%A4%97%20adapters-Hugging%20Face-FFD21E?style=flat-square)](https://huggingface.co/AkifJK/trialmatch-qwen2.5-1.5b-lora)
+[![Demo video](https://img.shields.io/badge/demo-YouTube-FF0000?style=flat-square&logo=youtube&logoColor=white)](https://youtu.be/ii5_kt-9xic)
+[![Paper](https://img.shields.io/badge/paper-IEEE%20PDF-0A66C2?style=flat-square)](report/main.pdf)
 
-**Educational screening prototype, not a clinical enrollment decision.**
+<a href="https://youtu.be/ii5_kt-9xic"><img src="report/figures/app_screening.png" width="49%" alt="Screening tab: patient note, numbered sentences, criteria"></a>
+<a href="https://youtu.be/ii5_kt-9xic"><img src="report/figures/app_lab.png" width="49%" alt="Inference Lab tab: live comparison of decoding modes"></a>
 
-Report: `report/main.pdf` (IEEE LaTeX source in `report/main.tex`). Project status log: `docs/STATUS.md`. AI use: `AI_USE.md`.
+</div>
+
+> **Educational screening prototype, not a clinical enrollment decision.**
+
+## At a glance
+
+Input: a patient note and one trial criterion. Output: a label (`included`, `not included`, `excluded`, `not excluded`, `not enough information`, `not applicable`) and the IDs of the note sentences that support it.
+
+| | Result |
+|---|---|
+| Accuracy on held-out patients (mean of 3 seeds) | **0.696** vs 0.626 majority-class baseline |
+| Macro-F1 | **0.431** vs 0.226 majority class and 0.121 for the untuned model |
+| Evidence-sentence macro-F1 | **0.804** |
+| KV-cached decoding (T4, fp16, batch 8) | **15.7x faster** than no cache |
+| Tiled online-softmax attention (4,096 tokens) | **16x less** temporary memory (2,345 MB to 145 MB) |
+| Speculative decoding with prompt lookup | **1.41-1.76x** faster than cached greedy |
+| Speculative decoding with a 0.5B draft model | **slower** than cached greedy (0.59-0.98x), reported as is |
+| Test suite | 487 passed, 5 skipped (CPU) |
+
+## What makes it different
+
+- **Strict evaluation.** Patient-grouped split (37 / 8 / 8 patients), pinned dataset and model revisions, and a test split opened **once**, from a git tag (`final-freeze`) recorded before the run. Test rows load through a single script, and a test enforces that no other file can read them.
+- **Honest numbers.** 95% bootstrap intervals over patients, a per-class breakdown, and a written error analysis (`docs/error_analysis.md`). The main finding: the model almost never answers "not enough information" for exclusion criteria (28 gold rows, 1 correct for the deployed seed).
+- **No `generate()`.** The greedy, KV-cached, tiled-attention and speculative decoders are written against the model's forward pass. Output is token-identical to the uncached decoder in float32 (28 of 28 checks). In fp16 a few near-tied logits can flip tokens at long outputs; that is reported as a finding, not hidden.
+- **Reproducible.** Every number in the paper comes from a file under `results/`, and each run records its commit, library versions and hardware.
 
 ## Links
 
 | Item | Where |
 |---|---|
 | Code | https://github.com/AKIF-jk/trialmatch |
-| Adapters (LoRA, seeds 42/43/44 and the 0.5B draft) | https://huggingface.co/AkifJK/trialmatch-qwen2.5-1.5b-lora, revision `6fd2471b3894cdbe84d46f9d1278233a3279e77e` |
+| Demo video (app walkthrough) | https://youtu.be/ii5_kt-9xic |
+| Paper (IEEE format) | `report/main.pdf`, source in `report/main.tex` |
+| LoRA adapters (seeds 42/43/44 and the 0.5B draft) | https://huggingface.co/AkifJK/trialmatch-qwen2.5-1.5b-lora, revision `6fd2471b3894cdbe84d46f9d1278233a3279e77e` |
 | Split manifest | `splits/manifest.json` (sha256 `357486d0...`) |
-| Demo video | see the submission message (link also in the report appendix) |
-| Application URL | **No permanent URL.** See "Running the application". |
+| Hosted app | **None.** Hugging Face refused to host a free Gradio Space for this account (see [Running the application](#running-the-application)); run it locally or use the video. |
+| Project log / AI use | `docs/STATUS.md`, `AI_USE.md` |
 
-Download an adapter (about 17 MB for the target, adapters only; base models come from the Hub):
+Download an adapter (about 17 MB for the target; base models come from the Hub):
 
 ```bash
 pip install huggingface_hub
 hf download AkifJK/trialmatch-qwen2.5-1.5b-lora --revision 6fd2471b3894cdbe84d46f9d1278233a3279e77e --include "seed44/*" --local-dir adapters
 ```
 
-The adapter repo is made public at submission time. Before that it is private and needs a token with read access.
+## Model
+
+Qwen2.5-1.5B-Instruct with a LoRA adapter, trained on the TrialGPT Criterion Annotations. The repository also holds the hand-written decoders and a Gradio application (Screening tab and Inference Lab) that compares them live.
 
 ## Pinned inputs
 
@@ -78,7 +114,7 @@ The application is `app.py` (Gradio). It loads four models at start-up (target w
 
 ```bash
 pip install -r requirements-kaggle.txt gradio==5.50.0 huggingface_hub pyarrow
-export HF_TOKEN=...        # read access to the adapter repo while it is private
+# export HF_TOKEN=...      # not needed: the adapter repo is public
 python app.py              # http://localhost:7860
 ```
 
